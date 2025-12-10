@@ -1,0 +1,530 @@
+-- eeprom_reader_system.vhd (CORREGIDO)
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+------------------------------------------------------------------------
+-- PACKAGE GLOBAL (tipos)
+------------------------------------------------------------------------
+package global_defs is
+    type char_array is array (0 to 31) of std_logic_vector(7 downto 0);
+end package global_defs;
+
+package body global_defs is
+end package body global_defs;
+
+use work.global_defs.all;
+
+------------------------------------------------------------------------
+-- CONTROLADOR LCD (16x2) - 8 bits
+------------------------------------------------------------------------
+entity lcd_controller is
+    Port (
+        clk       : in  std_logic;
+        reset_n   : in  std_logic;
+        message   : in  char_array;
+        lcd_data  : out std_logic_vector(7 downto 0);
+        lcd_rw    : out std_logic;  
+        lcd_en    : out std_logic;
+        lcd_rs    : out std_logic;
+        init_done : out std_logic
+    );
+end lcd_controller;
+
+architecture Behavioral_LCD of lcd_controller is
+
+    type lcd_state_type is (
+        INIT,
+        FUNCTION_SET,
+        DISPLAY_ON,
+        CLEAR_DISPLAY,
+        ENTRY_MODE,
+        SET_LINE1,
+        WRITE_LINE1,
+        SET_LINE2,
+        WRITE_LINE2,
+        DONE
+    );
+
+    signal state        : lcd_state_type := INIT;
+    signal delay_cnt    : integer := 0;
+    signal char_index   : integer range 0 to 31 := 0;
+
+    -- Timing constants (para CLK = 50 MHz)
+    constant DELAY_15MS  : integer := 750000;  -- 15 ms
+    constant DELAY_5MS   : integer := 250000;  -- 5 ms
+    constant DELAY_100US : integer := 5000;    -- 100 us
+    constant DELAY_40US  : integer := 2000;    -- 40 us
+    constant EN_PULSE    : integer := 50;      -- ~1 us pulse
+
+begin
+
+    lcd_rw <= '0';  -- siempre escritura en este controlador
+
+    process(clk, reset_n)
+    begin
+        if reset_n = '0' then
+            state <= INIT;
+            lcd_en <= '0';
+            lcd_rs <= '0';
+            delay_cnt <= 0;
+            char_index <= 0;
+            init_done <= '0';
+            lcd_data <= (others => '0');
+
+        elsif rising_edge(clk) then
+            case state is
+
+                when INIT =>
+                    lcd_en <= '0';
+                    lcd_rs <= '0';
+                    if delay_cnt < DELAY_15MS then
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        state <= FUNCTION_SET;
+                    end if;
+
+                when FUNCTION_SET =>
+                    lcd_rs <= '0';
+                    lcd_data <= "00111000";  -- 8-bit, 2 line, 5x8
+                    if delay_cnt < DELAY_100US then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        state <= DISPLAY_ON;
+                    end if;
+
+                when DISPLAY_ON =>
+                    lcd_rs <= '0';
+                    lcd_data <= "00001100";  -- Display ON, cursor OFF
+                    if delay_cnt < DELAY_100US then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        state <= CLEAR_DISPLAY;
+                    end if;
+
+                when CLEAR_DISPLAY =>
+                    lcd_rs <= '0';
+                    lcd_data <= "00000001";  -- Clear display
+                    if delay_cnt < DELAY_5MS then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        state <= ENTRY_MODE;
+                    end if;
+
+                when ENTRY_MODE =>
+                    lcd_rs <= '0';
+                    lcd_data <= "00000110";  -- Auto-increment, no shift
+                    if delay_cnt < DELAY_100US then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        state <= SET_LINE1;
+                    end if;
+
+                when SET_LINE1 =>
+                    lcd_rs <= '0';
+                    lcd_data <= "10000000";  -- Set DDRAM address to 0x00 (line 1)
+                    if delay_cnt < DELAY_40US then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        char_index <= 0;
+                        state <= WRITE_LINE1;
+                    end if;
+
+                when WRITE_LINE1 =>
+                    -- Escribir primeros 16 caracteres (línea 1)
+                    if char_index < 16 then
+                        lcd_rs <= '1';
+                        if message(char_index) /= X"00" then
+                            lcd_data <= message(char_index);
+                        else
+                            lcd_data <= X"20";  -- espacio si es NULL
+                        end if;
+                        if delay_cnt < DELAY_40US then
+                            if delay_cnt < EN_PULSE then
+                                lcd_en <= '1';
+                            else
+                                lcd_en <= '0';
+                            end if;
+                            delay_cnt <= delay_cnt + 1;
+                        else
+                            delay_cnt <= 0;
+                            lcd_en <= '0';
+                            char_index <= char_index + 1;
+                        end if;
+                    else
+                        lcd_en <= '0';
+                        delay_cnt <= 0;
+                        state <= SET_LINE2;
+                    end if;
+
+                when SET_LINE2 =>
+                    lcd_rs <= '0';
+                    lcd_data <= "11000000";  -- Set DDRAM address to 0x40 (line 2)
+                    if delay_cnt < DELAY_40US then
+                        if delay_cnt < EN_PULSE then
+                            lcd_en <= '1';
+                        else
+                            lcd_en <= '0';
+                        end if;
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        lcd_en <= '0';
+                        char_index <= 16;
+                        state <= WRITE_LINE2;
+                    end if;
+
+                when WRITE_LINE2 =>
+                    -- Escribir siguientes 16 caracteres (línea 2)
+                    if char_index < 32 then
+                        lcd_rs <= '1';
+                        if message(char_index) /= X"00" then
+                            lcd_data <= message(char_index);
+                        else
+                            lcd_data <= X"20";  -- espacio si es NULL
+                        end if;
+                        if delay_cnt < DELAY_40US then
+                            if delay_cnt < EN_PULSE then
+                                lcd_en <= '1';
+                            else
+                                lcd_en <= '0';
+                            end if;
+                            delay_cnt <= delay_cnt + 1;
+                        else
+                            delay_cnt <= 0;
+                            lcd_en <= '0';
+                            char_index <= char_index + 1;
+                        end if;
+                    else
+                        lcd_en <= '0';
+                        state <= DONE;
+                        init_done <= '1';
+                    end if;
+
+                when DONE =>
+                    lcd_en <= '0';
+                    lcd_rs <= '0';
+                    init_done <= '1';
+
+            end case;
+        end if;
+    end process;
+
+end Behavioral_LCD;
+
+
+------------------------------------------------------------------------
+-- DECODIFICADOR HEX A 7SEG
+------------------------------------------------------------------------
+entity hex_to_7seg is
+    Port (
+        hex_digit : in  std_logic_vector(3 downto 0);
+        segments  : out std_logic_vector(6 downto 0)
+    );
+end hex_to_7seg;
+
+architecture Behavioral_H7 of hex_to_7seg is
+begin
+    process(hex_digit)
+    begin
+        case hex_digit is
+            when "0000" => segments <= "1000000";  -- 0
+            when "0001" => segments <= "1111001";  -- 1
+            when "0010" => segments <= "0100100";  -- 2
+            when "0011" => segments <= "0110000";  -- 3
+            when "0100" => segments <= "0011001";  -- 4
+            when "0101" => segments <= "0010010";  -- 5
+            when "0110" => segments <= "0000010";  -- 6
+            when "0111" => segments <= "1111000";  -- 7
+            when "1000" => segments <= "0000000";  -- 8
+            when "1001" => segments <= "0010000";  -- 9
+            when others => segments <= "1111111";  -- apagado
+        end case;
+    end process;
+end Behavioral_H7;
+
+
+------------------------------------------------------------------------
+-- TOP-LEVEL: EPROM M2732A + LCD + HEX (monolítico)
+------------------------------------------------------------------------
+entity eeprom_reader_system is
+    Port (
+        CLOCK_50    : in  std_logic;
+        KEY         : in  std_logic_vector(3 downto 0);
+
+        -- Interfaz EPROM M2732A (4KB = 12 bits dirección)
+        EEPROM_ADDR : out std_logic_vector(11 downto 0);
+        EEPROM_DATA : in  std_logic_vector(7 downto 0);
+        EEPROM_CE_N : out std_logic;  -- Chip Enable (activo bajo)
+        EEPROM_OE_N : out std_logic;  -- Output Enable (activo bajo)
+
+        -- Displays 7 segmentos (HEX0..HEX7)
+        HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, HEX6, HEX7 : out std_logic_vector(6 downto 0);
+
+        -- LCD 16x2
+        LCD_DATA  : out std_logic_vector(7 downto 0);
+        LCD_RW    : out std_logic;
+        LCD_EN    : out std_logic;
+        LCD_RS    : out std_logic;
+        LCD_ON    : out std_logic;
+        LCD_BLON  : out std_logic;
+
+        -- LEDs
+        LEDR      : out std_logic_vector(17 downto 0)
+    );
+end eeprom_reader_system;
+
+architecture Behavioral of eeprom_reader_system is
+
+    signal reset_n : std_logic;
+
+    -- Señales de control EPROM
+    signal read_address : unsigned(11 downto 0) := (others => '0');
+    signal read_enable  : std_logic := '0';
+    signal read_data    : std_logic_vector(7 downto 0) := (others => '0');
+
+    -- Buffer de mensaje (32 bytes)
+    signal message_buffer : char_array := (others => X"20");
+    signal buffer_index   : integer range 0 to 32 := 0;
+
+    -- FSM de lectura
+    type state_type is (IDLE, ADDR_SETUP, ENABLE_READ, READ_WAIT, READ_STORE, CHECK_DONE, NEXT_ADDR, DISPLAY_UPDATE, HOLD);
+    signal state : state_type := IDLE;
+
+    signal delay_counter : integer := 0;
+    signal display_refresh : std_logic := '0';
+    signal lcd_init_done   : std_logic := '0';
+
+    -- Constantes de tiempo para M2732A
+    constant EPROM_ACCESS_CYCLES : integer := 50;  -- ~1 us @ 50MHz
+    constant ADDR_SETUP_CYCLES   : integer := 5;   -- ~100ns setup time
+
+    --------------------------------------------------------------------
+    -- Conversión ASCII a 7 segmentos
+    --------------------------------------------------------------------
+    function ascii_to_7seg(a : std_logic_vector(7 downto 0))
+        return std_logic_vector is
+        variable s : std_logic_vector(6 downto 0);
+    begin
+        case a is
+            when X"30" => s := "1000000";  -- '0'
+            when X"31" => s := "1111001";  -- '1'
+            when X"32" => s := "0100100";  -- '2'
+            when X"33" => s := "0110000";  -- '3'
+            when X"34" => s := "0011001";  -- '4'
+            when X"35" => s := "0010010";  -- '5'
+            when X"36" => s := "0000010";  -- '6'
+            when X"37" => s := "1111000";  -- '7'
+            when X"38" => s := "0000000";  -- '8'
+            when X"39" => s := "0010000";  -- '9'
+            when X"20" => s := "1111111";  -- espacio (apagado)
+            when X"41" => s := "0001000";  -- 'A'
+            when X"42" => s := "0000011";  -- 'b'
+            when X"43" => s := "1000110";  -- 'C'
+            when X"44" => s := "0100001";  -- 'd'
+            when X"45" => s := "0000110";  -- 'E'
+            when X"46" => s := "0001110";  -- 'F'
+            when others => s := "1111111";  -- apagado
+        end case;
+        return s;
+    end function;
+
+begin
+
+    -- Reset activo bajo (KEY0)
+    reset_n <= KEY(0);
+
+    -- Habilitar LCD (CORREGIDO)
+    LCD_ON   <= '1';
+    LCD_BLON <= '1';
+
+    -- Control EPROM: CE_N y OE_N activos bajos
+    EEPROM_CE_N <= not read_enable;
+    EEPROM_OE_N <= not read_enable;
+
+    -- Dirección y datos
+    EEPROM_ADDR <= std_logic_vector(read_address);
+    read_data <= EEPROM_DATA;
+
+    -- LEDs muestran la dirección actual
+    LEDR(11 downto 0) <= std_logic_vector(read_address);
+    LEDR(17 downto 12) <= (others => '0');
+
+    --------------------------------------------------------------------
+    -- FSM PRINCIPAL: LECTURA CONTINUA HASTA NULL O BUFFER LLENO
+    --------------------------------------------------------------------
+    process(CLOCK_50, reset_n)
+    begin
+        if reset_n = '0' then
+            state <= IDLE;
+            read_address <= (others => '0');
+            buffer_index <= 0;
+            delay_counter <= 0;
+            read_enable <= '0';
+            display_refresh <= '0';
+            message_buffer <= (others => X"20");
+        elsif rising_edge(CLOCK_50) then
+            case state is
+
+                when IDLE =>
+                    read_enable <= '0';
+                    delay_counter <= 0;
+                    buffer_index <= 0;
+                    message_buffer <= (others => X"20");
+                    read_address <= (others => '0');
+                    state <= ADDR_SETUP;
+
+                when ADDR_SETUP =>
+                    -- Estabilizar dirección antes de leer
+                    if delay_counter < ADDR_SETUP_CYCLES then
+                        delay_counter <= delay_counter + 1;
+                    else
+                        delay_counter <= 0;
+                        state <= ENABLE_READ;
+                    end if;
+
+                when ENABLE_READ =>
+                    -- Activar CE/OE
+                    read_enable <= '1';
+                    delay_counter <= 0;
+                    state <= READ_WAIT;
+
+                when READ_WAIT =>
+                    -- Esperar tiempo de acceso
+                    if delay_counter < EPROM_ACCESS_CYCLES then
+                        delay_counter <= delay_counter + 1;
+                    else
+                        delay_counter <= 0;
+                        state <= READ_STORE;
+                    end if;
+
+                when READ_STORE =>
+                    -- Almacenar dato leído (CORREGIDO: buffer_index < 32)
+                    if buffer_index < 32 then
+                        if read_data = X"00" then
+                            -- NULL terminator encontrado
+                            message_buffer(buffer_index) <= X"00";
+                        elsif read_data >= X"20" and read_data <= X"7E" then
+                            -- ASCII imprimible
+                            message_buffer(buffer_index) <= read_data;
+                        else
+                            -- Caracter no imprimible, tratarlo como NULL
+                            message_buffer(buffer_index) <= X"00";
+                        end if;
+                    end if;
+                    -- Desactivar lectura
+                    read_enable <= '0';
+                    delay_counter <= 0;
+                    state <= CHECK_DONE;
+
+                when CHECK_DONE =>
+                    -- Verificar si terminamos
+                    if message_buffer(buffer_index) = X"00" or buffer_index >= 31 then
+                        display_refresh <= '1';
+                        state <= DISPLAY_UPDATE;
+                    else
+                        state <= NEXT_ADDR;
+                    end if;
+
+                when NEXT_ADDR =>
+                    -- Siguiente dirección
+                    read_address <= read_address + 1;
+                    buffer_index <= buffer_index + 1;
+                    delay_counter <= 0;
+                    state <= ADDR_SETUP;
+
+                when DISPLAY_UPDATE =>
+                    display_refresh <= '0';
+                    state <= HOLD;
+
+                when HOLD =>
+                    -- Mantener estado (presionar KEY0 para reiniciar)
+                    null;
+
+                when others =>
+                    state <= IDLE;
+
+            end case;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- ACTUALIZACIÓN DE DISPLAYS 7 SEGMENTOS
+    --------------------------------------------------------------------
+    process(CLOCK_50, reset_n)
+    begin
+        if reset_n = '0' then
+            HEX0 <= (others => '1');
+            HEX1 <= (others => '1');
+            HEX2 <= (others => '1');
+            HEX3 <= (others => '1');
+            HEX4 <= (others => '1');
+            HEX5 <= (others => '1');
+            HEX6 <= (others => '1');
+            HEX7 <= (others => '1');
+        elsif rising_edge(CLOCK_50) then
+            if display_refresh = '1' then
+                HEX0 <= ascii_to_7seg(message_buffer(0));
+                HEX1 <= ascii_to_7seg(message_buffer(1));
+                HEX2 <= ascii_to_7seg(message_buffer(2));
+                HEX3 <= ascii_to_7seg(message_buffer(3));
+                HEX4 <= ascii_to_7seg(message_buffer(4));
+                HEX5 <= ascii_to_7seg(message_buffer(5));
+                HEX6 <= ascii_to_7seg(message_buffer(6));
+                HEX7 <= ascii_to_7seg(message_buffer(7));
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- INSTANCIA DEL CONTROLADOR LCD
+    --------------------------------------------------------------------
+    LCD_CTRL: entity work.lcd_controller
+        port map(
+            clk       => CLOCK_50,
+            reset_n   => reset_n,
+            message   => message_buffer,
+            lcd_data  => LCD_DATA,
+            lcd_rw    => LCD_RW,
+            lcd_en    => LCD_EN,
+            lcd_rs    => LCD_RS,
+            init_done => lcd_init_done
+        );
+
+end Behavioral;
